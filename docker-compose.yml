@@ -1,0 +1,133 @@
+version: "3.8"
+
+services:
+  nginx:
+    image: nginx:1.21-alpine
+    container_name: magento_nginx
+    ports:
+      - "8081:80"
+      - "8443:443"
+    volumes:
+      - ./magento:/var/www/html:cached
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+      - ./docker/nginx/ssl:/etc/nginx/ssl
+    networks:
+      - magento-network
+    depends_on:
+      php-fpm:
+        condition: service_started
+
+  varnish:
+    image: varnish:6.0
+    container_name: magento_varnish
+    ports:
+      - "8080:80"
+    volumes:
+      - ./docker/varnish/default.vcl:/etc/varnish/default.vcl
+    environment:
+      - VARNISH_SIZE=256M
+    command:
+      [
+        "varnishd",
+        "-F",
+        "-f",
+        "/etc/varnish/default.vcl",
+        "-s",
+        "malloc,256M",
+        "-a",
+        "0.0.0.0:80",
+      ]
+    networks:
+      - magento-network
+    depends_on:
+      nginx:
+        condition: service_started
+
+  php-fpm:
+    build:
+      context: ./docker/php
+      dockerfile: Dockerfile
+    container_name: magento_php
+    volumes:
+      - ./magento:/var/www/html:cached
+      - ./docker/php/php.ini:/usr/local/etc/php/php.ini
+      - ./docker/php/www.conf:/usr/local/etc/php-fpm.d/www.conf
+    networks:
+      - magento-network
+    working_dir: /var/www/html
+    extra_hosts:
+      - "magento.local:127.0.0.1"
+    hostname: magento.local
+    domainname: local
+
+  mysql:
+    image: mysql:8.0
+    container_name: magento_mysql
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: magento123
+      MYSQL_DATABASE: magento
+      MYSQL_USER: magento
+      MYSQL_PASSWORD: magento123
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./docker/mysql/my.cnf:/etc/mysql/conf.d/custom.cnf
+    command: --default-authentication-plugin=mysql_native_password
+    networks:
+      - magento-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-pmagento123"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  opensearch:
+    image: opensearchproject/opensearch:2.11.1
+    container_name: magento_opensearch
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    environment:
+      - discovery.type=single-node
+      - "OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g"
+      - plugins.security.disabled=true
+      - cluster.routing.allocation.disk.threshold_enabled=false
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+    networks:
+      - magento-network
+
+  redis:
+    image: redis:6.2-alpine
+    container_name: magento_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - magento-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mailhog:
+    image: mailhog/mailhog:latest
+    container_name: magento_mailhog
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+    networks:
+      - magento-network
+
+volumes:
+  mysql_data:
+  opensearch_data:
+  redis_data:
+
+networks:
+  magento-network:
+    driver: bridge
